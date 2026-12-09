@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Évaluer les projets — Net1</title>
 <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@15/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
 <link rel="stylesheet" href="style.css">
 <style>
   main { max-width: 1600px; }
@@ -28,6 +30,14 @@
   iframe { width: 100%; height: 72vh; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
   .msg { font-size: 13px; color: var(--text-secondary); margin: 0 0 8px; }
   .msg.warn::before { content: "! "; color: var(--warning); font-weight: 700; }
+  .readme { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; padding: 8px 24px; background: var(--surface-0); }
+  .readme img { max-width: 100%; height: auto; }
+  .readme pre { background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; overflow-x: auto; }
+  .readme code { font-size: 13px; }
+  .readme :not(pre) > code { background: var(--surface-1); padding: 1px 4px; border-radius: 4px; }
+  .readme table { width: auto; }
+  .readme blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--grid); color: var(--text-secondary); }
+  .readme h1 { font-size: 24px; } .readme h2 { font-size: 19px; margin-top: 20px; } .readme h3 { font-size: 16px; }
   tr.clickable { cursor: pointer; }
   tr.clickable:hover td { background: var(--surface-0); }
   tr.current td { background: var(--surface-0); font-weight: 600; }
@@ -69,6 +79,15 @@
   </div>
 
   <section class="card">
+    <div class="pane-head">
+      <h2>README du projet</h2>
+      <a id="readmeLink" target="_blank" rel="noopener">Voir sur GitHub ↗</a>
+    </div>
+    <p class="msg" id="readmeMsg"></p>
+    <div class="readme" id="readme"></div>
+  </section>
+
+  <section class="card">
     <h2>Calcul de l'évaluation finale</h2>
     <p class="note">Chaque réponse du fichier « Résultat de l'évaluation des projets » est ramenée sur 20 :
       on prend la note globale de la grille si elle existe (colonne « Note … /N »), sinon la somme des critères notés
@@ -101,6 +120,49 @@ function siteBase(p) {
   const u = (p.url_site || "").trim();
   return u ? (u.endsWith("/") ? u : u + "/") : null;
 }
+/* ---------- README ---------- */
+async function fetchReadme(p) {
+  const r = repoOf(p);
+  if (!r) throw new Error("dépôt GitHub introuvable");
+  const key = `readme:${r.owner}/${r.repo}`.toLowerCase();
+  const cached = sessionStorage.getItem(key);
+  if (cached) return JSON.parse(cached);
+  const resp = await fetch(`https://api.github.com/repos/${r.owner}/${r.repo}/readme`);
+  if (resp.status === 404) return null;
+  if (!resp.ok) throw new Error(resp.status === 403 ? "limite de l'API GitHub atteinte (60 requêtes/heure)" : `API GitHub : ${resp.status}`);
+  const j = await resp.json();
+  const bytes = Uint8Array.from(atob(j.content.replace(/\s/g, "")), c => c.charCodeAt(0));
+  const data = { name: j.name, html_url: j.html_url, download_url: j.download_url, text: new TextDecoder("utf-8").decode(bytes) };
+  sessionStorage.setItem(key, JSON.stringify(data));
+  return data;
+}
+
+async function renderReadme(p) {
+  const box = d3.select("#readme").html(""), msg = d3.select("#readmeMsg").attr("class", "msg").text("Chargement du README…");
+  const link = d3.select("#readmeLink").style("display", "none");
+  try {
+    const rd = await fetchReadme(p);
+    if (projects[current] !== p) return;
+    if (!rd) { msg.attr("class", "msg warn").text("Ce dépôt n'a pas de README."); box.style("display", "none"); return; }
+    link.style("display", null).attr("href", rd.html_url);
+    msg.text(rd.name);
+    box.style("display", null).html(DOMPurify.sanitize(marked.parse(rd.text)));
+    // liens et images relatifs : résolus par rapport au dépôt
+    const rawBase = rd.download_url.replace(/[^/]*$/, ""), htmlBase = rd.html_url.replace(/[^/]*$/, "");
+    const relative = u => u && !/^([a-z]+:|#|\/\/)/i.test(u);
+    box.selectAll("img").each(function () { const s = this.getAttribute("src"); if (relative(s)) this.src = new URL(s, rawBase).href; });
+    box.selectAll("a").each(function () {
+      const h = this.getAttribute("href");
+      if (relative(h)) this.href = new URL(h, htmlBase).href;
+      if (!h || !h.startsWith("#")) { this.target = "_blank"; this.rel = "noopener"; }
+    });
+  } catch (e) {
+    if (projects[current] !== p) return;
+    msg.attr("class", "msg warn").text(`README non chargé (${e.message}).`);
+    box.style("display", "none");
+  }
+}
+
 async function listVersions(p) {
   const r = repoOf(p);
   if (!r) throw new Error("dépôt GitHub introuvable");
@@ -271,6 +333,7 @@ function select(i) {
   renderGrade(p);
   renderVersions(p);
   renderForm(p);
+  renderReadme(p);
   renderCalc(p);
   d3.select("#overview").selectAll("tbody tr").attr("class", (d, j) => "clickable" + (j === current ? " current" : ""));
 }
